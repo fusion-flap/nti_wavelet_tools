@@ -47,11 +47,31 @@ def convert_raw_sav(input_dict, logger=default_logger, equidistant_time=False):
 
     try:
         temp = []
-        for item in input_dict['channels']:
-            if type(item) == str:
-                temp.append(type)
-            else:
-                temp.append(item.decode('utf-8'))
+        # 2026-12-31 Joy Ziteng https://github.com/joyziteng
+        # "Data import of sav files is broken": https://github.com/fusion-flap/nti_wavelet_tools/issues/58
+        # `readsav(python_dict=True)` returns IDL string arrays as a single `bytes`
+        # object, so iterating over it yields integers, not strings — the old
+        # `type(item) == str` branch never fired and `item.decode` raised
+        # «'int' object has no attribute 'decode'», which the bare `except`
+        # swallowed, leaving the Channels coordinate missing entirely.
+        # Handle the three shapes a channel list can arrive in: bytes, str, list.
+        channels = input_dict['channels']
+        if isinstance(channels, bytes):
+            channel_list = [channels.decode('utf-8')]
+        elif isinstance(channels, str):
+            channel_list = [channels]
+        elif isinstance(channels, np.ndarray) and channels.dtype.kind in ('S', 'U'):
+            channel_list = [c.decode('utf-8') if isinstance(c, bytes) else str(c) for c in channels]
+        else:
+            channel_list = []
+            for item in channels:
+                if isinstance(item, bytes):
+                    channel_list.append(item.decode('utf-8'))
+                elif isinstance(item, str):
+                    channel_list.append(item)
+                else:
+                    channel_list.append(str(item))
+        temp = channel_list
         channel_name = flap.Coordinate(name="Channels",
                                        unit=None,
                                        mode=flap.CoordinateMode(equidistant=False),
@@ -91,13 +111,24 @@ def convert_raw_sav(input_dict, logger=default_logger, equidistant_time=False):
         logger.warning('Phi axis does not exist.', exc_info=True)
 
     if coordinates != []:
+        # 2026-12-31 Joy Ziteng https://github.com/joyziteng
+        # "Data import of sav files is broken": https://github.com/fusion-flap/nti_wavelet_tools/issues/58
+        # The coordinates above are built for a 2-D layout (axis 0 = channels,
+        # axis 1 = time), but the NTI sav files store a single channel as a 1-D
+        # array. With 1-D data, `flap.Coordinate.data()` indexed the missing
+        # axis 1 and raised «IndexError: list index out of range», so the GUI
+        # never got past the import. Reshape to (1, N) — the same layout the
+        # FLAP dump files use for a single channel.
+        data_array = np.asarray(input_dict['data'])
+        if data_array.ndim == 1:
+            data_array = data_array.reshape(1, -1)
         raw_data = flap.DataObject(
-            data_array=input_dict['data'],
+            data_array=data_array,
             data_unit=flap.Unit(name='unit', unit='a.u.'),
             exp_id=exp_id,
             data_title="raw data",
             coordinates=coordinates,
-            data_shape=input_dict['data'].shape,
+            data_shape=data_array.shape,
         )
         logger.info('Flap object created and filled')
         raw_data.history = [input_dict["data_history"].decode('utf-8'), input_dict["coord_history"].decode('utf-8')]

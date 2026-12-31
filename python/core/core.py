@@ -67,8 +67,24 @@ class NWTDataObject:
         return
 
     def load_raw_sav(self, path):
+        # 2026-12-31 Joy Ziteng https://github.com/joyziteng
+        # "Data import of sav files is broken": https://github.com/fusion-flap/nti_wavelet_tools/issues/58
+        # 1) `readsav` was called outside the `try`, so a file that scipy could not
+        # read at all took the whole GUI down with it (the caller's `except` in
+        # `main.py` never saw the exception because it happened before the `try`).
+        # 2) After a successful conversion, `common_time` and `channels` were left
+        # as `None` — only `load_flap_raw_dump` ever set them. The GUI then called
+        # `updateSignalParameters()` (outside its own `try`), which subscripted
+        # `common_time[-1]` and crashed with «'NoneType' object is not subscriptable».
+        # Both are now handled: the read is inside the `try`, and the two properties
+        # are extracted from the converted FLAP object the same way
+        # `load_flap_raw_dump` does it.
         self.logger.info("Loading sav file: " + path)
-        loaded_sav = readsav(path, python_dict=True)
+        try:
+            loaded_sav = readsav(path, python_dict=True)
+        except Exception as e:
+            self.logger.error("Exception occurred during sav reading:", exc_info=True)
+            return
         if "transf_timeax" in loaded_sav or "transf_freqax" in loaded_sav:
             self.logger.warning("Probably trying to load processed sav, please use 'Load processed' button")
             return
@@ -76,10 +92,35 @@ class NWTDataObject:
             self.reset()
             self.raw_data = convert_dict_to_flap.convert_raw_sav(loaded_sav)
             self.logger.debug("Loaded sav file")
-        except TypeError('loaded_sav is not a dictionary of a raw sav file'):
+        except TypeError as e:
             self.logger.error('loaded_sav is not a dictionary of a raw sav file', exc_info=True)
         except Exception as e:
             self.logger.error("Exception occurred during dict to flap conversion:", exc_info=True)
+        if self.raw_data is not None:
+            # 2026-12-31 Joy Ziteng https://github.com/joyziteng
+            # The sav conversion names the channel coordinate «Channels»
+            # (see convert_dict_to_flap.convert_raw_sav), unlike the FLAP
+            # dump files which use «ADC Channel».
+            try:
+                # `coordinate()` returns a (data, low, high) tuple — the same
+                # convention `load_flap_raw_dump` relies on.
+                time = self.raw_data.coordinate('Time')[0]
+                time = np.asarray(time.data) if isinstance(time.data, memoryview) else time
+                # `load_flap_raw_dump` reduces a shared time axis to 1-D before
+                # storing it; do the same here so the GUI's scalar arithmetic
+                # (`common_time[-1] - common_time[0]`) keeps working.
+                if time.ndim == 2 and time.shape[0] == 1:
+                    time = time[0]
+                self.common_time = time
+                if 'Channels' in self.raw_data.coordinate_names():
+                    # `coordinate()` broadcasts the values over the data shape;
+                    # the coordinate object itself holds one value per channel,
+                    # which is what the GUI indexes with `channelSelected`.
+                    coord = self.raw_data.get_coordinate_object('Channels')
+                    values = np.asarray(coord.values)
+                    self.channels = values if values.ndim >= 1 else np.array([values])
+            except Exception as e:
+                self.logger.error("Exception occurred during sav coordinate extraction:", exc_info=True)
         self.update_properties()
         return
 
