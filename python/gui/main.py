@@ -212,7 +212,19 @@ class MyApp(QtWidgets.QMainWindow, Ui_MainWindow):
         if self.loadSuccessful is True:
             self.progresslogTextEdit.append("File loaded")
             ui_logger.info("File loaded")
-            self.updateSignalParameters()
+            # 2026-12-31 Joy Ziteng https://github.com/joyziteng
+            # "Data import of sav files is broken": https://github.com/fusion-flap/nti_wavelet_tools/issues/58
+            # This used to run outside the `try` above: when a loaded file left
+            # `common_time` unset, `updateSignalParameters()` raised
+            # «'NoneType' object is not subscriptable» and the GUI exited
+            # abruptly. It is now guarded, and a failed extraction downgrades
+            # the load instead of crashing the window.
+            try:
+                self.updateSignalParameters()
+            except Exception as e:
+                ui_logger.error('Error during signal parameter update', exc_info=True)
+                self.progresslogTextEdit.append('File loaded, but parameters could not be extracted')
+                self.loadSuccessful = False
             # reset selected channels to empty
             self.channelSelected = []
             self.channelnumberLabel.setText(str(0))
